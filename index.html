@@ -868,13 +868,14 @@ function viewHome(){
     <div class="lbl">${greeting()} · ${held?'Your money':'Total balance'} <button class="eye" data-act="privacy" title="Hide amounts"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
     <div class="bal m"><small>${esc(D.settings.symbol)}</small>${esc((own<0?'−':'')+nf().format(Math.abs(own)))}</div>
     <div class="hsub">${esc(monthLabel(mk))} so far${sr!=null?` · <span class="pill">${sr>=0?'Saved':'Overspent'} ${Math.abs(sr)}% of income</span>`:''}</div>
+    ${(()=>{ const lmm = loanMoves().filter(m=>m.date>=p.from && m.date<=t); if (!lmm.length) return ''; const net = sum(lmm, m=>m.out?-m.amount:m.amount); return `<div class="hsub" style="margin-top:4px;opacity:.75">Lent & borrowed moved ${M(net,{sign:true})} through your accounts this month (not in Money in / out)</div>`; })()}
     ${held?`<div class="hsub" style="margin-top:4px;opacity:.75">${held>0?`Your accounts hold ${M(total)}, and ${M(held)} of that is family money`:`Your accounts hold ${M(total)}. Family owes you ${M(-held)} you spent for them`}</div>`:''}
     <div class="hstats">
       <div class="hstat"><div class="k">↓ Money in</div><div class="v m">${hv(S.inc)}</div></div>
       <div class="hstat"><div class="k">↑ Money out</div><div class="v m">${hv(S.exp)}</div></div>
       <div class="hstat"><div class="k">= Net</div><div class="v m">${hv(S.net,true)}</div></div>
     </div></div>`;
-  const accHtml = `<div class="s12"><div class="accs">${accs.map((a,i)=>`<div class="acc" data-act="editacc" data-id="${a.id}" style="--cc:${ccol(a.color)}"><div class="ai">${a.icon}</div><div class="an">${esc(a.name)}</div><div class="av ${bal[a.id]<0?'up':''}">${M(bal[a.id]||0)}</div></div>`).join('')}<div class="acc add" data-act="newacc">＋ Account</div></div></div>`;
+  const accHtml = `<div class="s12"><div class="accs">${accs.map((a,i)=>`<div class="acc" data-act="viewacc" data-id="${a.id}" style="--cc:${ccol(a.color)}"><div class="ai">${a.icon}</div><div class="an">${esc(a.name)}</div><div class="av ${bal[a.id]<0?'up':''}">${M(bal[a.id]||0)}</div></div>`).join('')}<div class="acc add" data-act="newacc">＋ Account</div></div></div>`;
 
   // pace chart
   const n = dim(mk), dToday = +t.slice(8), lm = addMonths(mk,-1), nl = dim(lm);
@@ -1121,7 +1122,7 @@ function viewPlan(){
   } else {
     const bal = balances();
     body = `<div class="card"><div class="ch"><div><h3>Accounts</h3><div class="sub">Cash, bank, wallets, cards. Tap one to edit or set its current balance.</div></div><button class="btn sm primary" data-act="newacc">＋ Account</button></div>
-      <div class="txl">${accounts(true).map(a=>{const flows=sums(live(D.txns).filter(t=>t.accId===a.id));return `<div class="tx" data-act="editacc" data-id="${a.id}" style="${a.archived?'opacity:.5':''}"><div class="ic" style="--cc:${ccol(a.color)}">${a.icon}</div><div class="mid"><div class="t1">${esc(a.name)}${a.archived?' · archived':''}</div><div class="t2">${esc((ACC_TYPES.find(x=>x[0]===a.type)||[,''])[1])}</div></div><div class="amt ${bal[a.id]<0?'up':''}">${M(bal[a.id]||0)}</div></div>`}).join('')}</div>
+      <div class="txl">${accounts(true).map(a=>{const flows=sums(live(D.txns).filter(t=>t.accId===a.id));return `<div class="tx" data-act="viewacc" data-id="${a.id}" style="${a.archived?'opacity:.5':''}"><div class="ic" style="--cc:${ccol(a.color)}">${a.icon}</div><div class="mid"><div class="t1">${esc(a.name)}${a.archived?' · archived':''}</div><div class="t2">${esc((ACC_TYPES.find(x=>x[0]===a.type)||[,''])[1])}</div></div><div class="amt ${bal[a.id]<0?'up':''}">${M(bal[a.id]||0)}</div></div>`}).join('')}</div>
       <div class="sline" style="margin-top:10px;padding:12px 10px"><b>Total</b><b>${M(totalBalance())}</b></div>
       <div class="row" style="margin-top:8px"><button class="btn sm" data-act="transfer">🔁 Move money between accounts</button><button class="btn sm" data-act="cats">🏷️ Edit categories</button></div></div>`;
   }
@@ -1373,6 +1374,42 @@ function saveAcc(){
   const flows = (balances()[a.id]||0) - (+a.opening||0);
   a.opening = cur - flows; touch(a);
   closeSheet(); commit('Account saved');
+}
+
+/* account breakdown */
+function accDetail(id){
+  const a = D.accounts.find(x=>x.id===id); if (!a) return;
+  SH = {kind:'accdetail', id};
+  const t = todayStr(), bal = balances()[id]||0;
+  const tx = live(D.txns).filter(x=>x.accId===id || x.toAccId===id), lm = loanMoves().filter(m=>m.accId===id);
+  let inc=0, exp=0, tin=0, tout=0, fin=0, fout=0;
+  for (const x of tx){
+    if (x.type==='income') inc += x.amount; else if (x.type==='expense') exp += x.amount;
+    else if (x.type==='fin') fin += x.amount; else if (x.type==='fout') fout += x.amount;
+    else if (x.type==='transfer'){ if (x.accId===id) tout += x.amount; if (x.toAccId===id) tin += x.amount; }
+  }
+  const lin = sum(lm.filter(m=>!m.out),m=>m.amount), lout = sum(lm.filter(m=>m.out),m=>m.amount);
+  const future = [...tx,...lm].filter(x=>x.date>t).length;
+  const line = (label, v, show=true, cls='') => show ? `<div class="sline"><span class="muted">${label}</span><b class="${cls}">${M(v,{sign:true})}</b></div>` : '';
+  const list = sortTx([...tx, ...lm]).slice(0,80);
+  openSheet(`<div class="sheethead"><div><h2>${a.icon} ${esc(a.name)}</h2><div class="small dim" style="margin-top:3px">How this balance adds up</div></div>${X}</div>
+    <div style="padding:14px 16px;border-radius:18px;background:var(--card2)">
+      ${line(+a.opening<0?'Starting balance <span class="tag warn">negative</span>':'Starting balance', +a.opening||0)}
+      ${line('Income', inc, inc, 'inc')}
+      ${line('Spending', -exp, exp)}
+      ${line('Transfers in', tin, tin, 'inc')}
+      ${line('Transfers out', -tout, tout)}
+      ${line(`Lent & borrowed: money in`, lin, lin, 'inc')}
+      ${line(`Lent & borrowed: money out`, -lout, lout)}
+      ${line('Family money received', fin, fin, 'inc')}
+      ${line('Spent from family money', -fout, fout)}
+      <div class="sline" style="border-top:1px solid var(--line2);border-bottom:0;margin-top:4px;padding-top:10px"><b>Current balance</b><b style="font-size:17px" class="${bal<0?'up':''}">${M(bal)}</b></div>
+    </div>
+    ${+a.opening<0?`<p class="note small" style="margin-top:10px">⚠️ The starting balance is negative. That usually happens when “Current balance” was set in Edit account while some entries already existed. Tap <b>Edit account</b> and type the real balance to fix it.</p>`:''}
+    ${future?`<p class="note small" style="margin-top:10px">Includes ${future} ${future>1?'entries':'entry'} dated after today.</p>`:''}
+    <div class="ch" style="margin:18px 0 4px"><h3>Every entry</h3><span class="small dim">${tx.length+lm.length}</span></div>
+    ${list.length?`<div class="txl">${list.map(x=>txRow(x,true)).join('')}</div>`:'<div class="empty">Nothing yet.</div>'}
+    <div class="sheetfoot"><button class="btn primary" data-act="editaccform">Edit account</button></div>`);
 }
 
 /* categories */
@@ -1683,6 +1720,8 @@ const ACT = {
   duptx: () => { const keep = {...SH}; delete keep.id; keep.date = todayStr(); keep.repeat = false; openTx(null, keep); toast('Copied. Adjust and save.'); },
   // accounts
   newacc: () => openAcc(), editacc: el => openAcc(el.dataset.id), saveacc: saveAcc,
+  viewacc: el => accDetail(el.dataset.id),
+  editaccform: () => openAcc(SH.id),
   delacc: () => { const used = live(D.txns).some(t=>t.accId===SH.id||t.toAccId===SH.id) || loanMoves().some(m=>m.accId===SH.id); if (used) return toast('This account has entries. Archive it instead.'); const a = D.accounts.find(x=>x.id===SH.id); a.deleted = true; touch(a); closeSheet(); commit('Account deleted'); },
   // categories
   cats: () => openCats(SH?.kind==='tx' && SH.type!=='transfer' ? SH.type : 'expense'),
@@ -1800,8 +1839,8 @@ const ACT = {
   hprev: () => { const p = period(UI.per,UI.custom); const cur = UI.heatM || monthKey(p.effTo); UI.heatM = addMonths(cur,-1); if (UI.heatM<monthKey(p.from)) { UI.per='custom'; UI.custom={from:UI.heatM+'-01',to:p.to}; } render(); },
   hnext: () => { const p = period(UI.per,UI.custom); const cur = UI.heatM || monthKey(p.effTo); const n = addMonths(cur,1); if (n<=monthKey(p.to)) UI.heatM = n; render(); },
   print: () => window.print(),
-  csv: () => { const p = period(UI.per,UI.custom); downloadCSV(txIn(p.from,p.to), `money-${p.from}-to-${p.to}.csv`); },
-  csvall: () => downloadCSV(live(D.txns), 'money-all-transactions.csv'),
+  csv: () => { const p = period(UI.per,UI.custom); downloadCSV([...txIn(p.from,p.to), ...loanMoves().filter(m=>m.date>=p.from&&m.date<=p.to)], `money-${p.from}-to-${p.to}.csv`); },
+  csvall: () => downloadCSV([...live(D.txns), ...loanMoves()], 'money-all-transactions.csv'),
   // settings
   setdec: () => { D.settings.decimals = !D.settings.decimals; touch(D.settings); commit(); openSettings(); },
   connect: () => { saveCid(); startAuth(false); },
@@ -1888,7 +1927,7 @@ function download(text, name, type){ const a = document.createElement('a'); a.hr
 function downloadCSV(list, name){
   const q = v => '"'+String(v??'').replace(/"/g,'""')+'"';
   const rows = [['Date','Type','Amount','Category','Account','To account','Note']];
-  const tl = t => t.type==='fin' ? `Received for ${per(t.pid).name}` : t.type==='fout' ? (t.ret ? `Gave back to ${per(t.pid).name}` : `Spent for ${per(t.pid).name}`) : t.type;
+  const tl = t => t.type==='loanmove' ? `${t.out?'Money out':'Money in'} (lent & borrowed): ${t.label}` : t.type==='fin' ? `Received for ${per(t.pid).name}` : t.type==='fout' ? (t.ret ? `Gave back to ${per(t.pid).name}` : `Spent for ${per(t.pid).name}`) : t.type;
   for (const t of sortTx([...list])) rows.push([t.date, tl(t), t.amount, t.type==='transfer'||t.type==='fin'||t.ret?'':cat(t.catId).name, acc(t.accId).name, t.toAccId?acc(t.toAccId).name:'', t.note||'']);
   download('﻿'+rows.map(r=>r.map(q).join(',')).join('\n'), name, 'text/csv');
 }
