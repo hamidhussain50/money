@@ -123,7 +123,13 @@ header.top{display:flex;align-items:center;gap:10px;position:sticky;top:0;z-inde
 .acc:hover{border-color:var(--line2);transform:translateY(-2px)}
 .acc .ai{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;font-size:18px;background:color-mix(in srgb,var(--cc) 22%,transparent);margin-bottom:10px}
 .acc .an{font-size:12.5px;color:var(--tx2);font-weight:600}
-.acc .av{font-size:18px;font-weight:800;letter-spacing:-.4px;margin-top:2px}
+.acc .av{font-size:18px;font-weight:800;letter-spacing:-.4px;margin-top:2px;white-space:nowrap}
+.asplit{margin-top:10px;font-size:11.5px;font-weight:600}
+.asplit .sb{height:5px;border-radius:99px;background:var(--c6);overflow:hidden;margin-bottom:7px}
+.asplit .sb i{display:block;height:100%;background:var(--c0);border-radius:99px}
+.asplit .r{display:flex;justify-content:space-between;gap:6px;color:var(--tx2);margin-top:2px;white-space:nowrap}
+.asplit .r b{color:var(--tx);font-weight:700}
+.asplit .d0{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:5px;vertical-align:1px}
 .acc.add{display:grid;place-items:center;color:var(--tx3);border-style:dashed;font-weight:600;min-width:120px;flex:0 0 120px}
 
 /* tx rows */
@@ -539,6 +545,22 @@ const people = inc => live(D.people).filter(p => inc || !p.archived);
 const isFund = t => t.type==='fin' || t.type==='fout';
 function heldBy(pid, upTo){ const p = D.people.find(x=>x.id===pid); let b = +(p?.opening)||0; for (const t of live(D.txns)){ if (t.pid!==pid || (upTo && t.date>upTo)) continue; if (t.type==='fin') b += t.amount; else if (t.type==='fout') b -= t.amount; } return b; }
 function heldTotal(upTo){ let b = sum(live(D.people), p=>+p.opening||0); for (const t of live(D.txns)){ if (upTo && t.date>upTo) continue; if (t.type==='fin') b += t.amount; else if (t.type==='fout') b -= t.amount; } return b; }
+// family money sitting in each account: received into it, minus spent from it, plus starting amounts kept there
+function familyByAccount(){
+  const r = {}; const add = (a, pid, v) => { if (!a || !v) return; const x = (r[a] ||= {total:0, by:{}}); x.total += v; x.by[pid] = (x.by[pid]||0) + v; };
+  for (const p of live(D.people)) if (p.openAcc) add(p.openAcc, p.id, +p.opening||0);
+  for (const t of live(D.txns)){ if (t.type==='fin') add(t.accId, t.pid, t.amount); else if (t.type==='fout') add(t.accId, t.pid, -t.amount); }
+  return r;
+}
+function splitHtml(total, fam){
+  const f = fam?.total || 0;
+  if (f > 0.5){ const mine = total - f, pm = total>0 ? Math.max(0,Math.min(100, mine/total*100)) : 0;
+    return `<div class="asplit"><div class="sb"><i style="width:${pm}%"></i></div>
+      <div class="r"><span><i class="d0" style="background:var(--c0)"></i>Mine</span><b class="m ${mine<0?'up':''}">${esc(money(mine,{compact:Math.abs(mine)>=1e7}))}</b></div>
+      <div class="r"><span><i class="d0" style="background:var(--c6)"></i>Family</span><b class="m">${esc(money(f,{compact:f>=1e7}))}</b></div></div>`; }
+  if (f < -0.5) return `<div class="asplit"><div class="r" style="white-space:normal"><span>Paid ${M(-f)} of family costs from here</span></div></div>`;
+  return '';
+}
 const ownBalance = upTo => totalBalance(upTo) - heldTotal(upTo);
 const cats = kind => live(D.categories).filter(c=>c.kind===kind);
 const accounts = (incArchived) => live(D.accounts).filter(a => incArchived || !a.archived);
@@ -868,7 +890,7 @@ function viewHome(){
   const cur = txIn(p.from,t), S = sums(cur), A = sumsAll([...cur, ...loanMovesIn(p.from,t)]);
   const bal = balances(), total = totalBalance(), held = heldTotal(), own = total - held;
   const sr = A.inc ? Math.round(A.net/A.inc*100) : null;
-  const accs = accounts();
+  const accs = accounts(), fam = familyByAccount();
   const hero = `<div class="hero s12">
     <div class="lbl">${greeting()} · ${held?'Your money':'Total balance'} <button class="eye" data-act="privacy" title="Hide amounts"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
     <div class="bal m"><small>${esc(D.settings.symbol)}</small>${esc((own<0?'−':'')+nf().format(Math.abs(own)))}</div>
@@ -880,7 +902,7 @@ function viewHome(){
       <div class="hstat"><div class="k">= Net</div><div class="v m">${hv(A.net,true)}</div></div>
     </div>
     ${loanNote(A)?`<div class="small" style="opacity:.75;margin-top:10px;position:relative;z-index:1">${esc(loanNote(A))}</div>`:''}</div>`;
-  const accHtml = `<div class="s12"><div class="accs">${accs.map((a,i)=>`<div class="acc" data-act="viewacc" data-id="${a.id}" style="--cc:${ccol(a.color)}"><div class="ai">${a.icon}</div><div class="an">${esc(a.name)}</div><div class="av ${bal[a.id]<0?'up':''}">${M(bal[a.id]||0)}</div></div>`).join('')}<div class="acc add" data-act="newacc">＋ Account</div></div></div>`;
+  const accHtml = `<div class="s12"><div class="accs">${accs.map((a,i)=>`<div class="acc" data-act="viewacc" data-id="${a.id}" style="--cc:${ccol(a.color)}"><div class="ai">${a.icon}</div><div class="an">${esc(a.name)}${fam[a.id]?.total>0.5?' · total':''}</div><div class="av ${bal[a.id]<0?'up':''}">${M(bal[a.id]||0)}</div>${splitHtml(bal[a.id]||0, fam[a.id])}</div>`).join('')}<div class="acc add" data-act="newacc">＋ Account</div></div></div>`;
 
   // pace chart
   const n = dim(mk), dToday = +t.slice(8), lm = addMonths(mk,-1), nl = dim(lm);
@@ -1126,9 +1148,9 @@ function viewPlan(){
       <div class="sline"><span class="muted">Left for everything else</span><b>${M(fixedIn-fixedOut)}</b></div>
       ${fixedIn?`<div class="bar" style="margin-top:12px"><i class="${fixedOut/fixedIn>.6?'warn':''}" style="width:${Math.min(100,fixedOut/fixedIn*100)}%"></i></div><div class="small dim" style="margin-top:6px">Fixed costs use ${Math.round(fixedOut/fixedIn*100)}% of fixed income</div>`:''}</div></div>`;
   } else {
-    const bal = balances();
+    const bal = balances(), famA = familyByAccount();
     body = `<div class="card"><div class="ch"><div><h3>Accounts</h3><div class="sub">Cash, bank, wallets, cards. Tap one to edit or set its current balance.</div></div><button class="btn sm primary" data-act="newacc">＋ Account</button></div>
-      <div class="txl">${accounts(true).map(a=>{const flows=sums(live(D.txns).filter(t=>t.accId===a.id));return `<div class="tx" data-act="viewacc" data-id="${a.id}" style="${a.archived?'opacity:.5':''}"><div class="ic" style="--cc:${ccol(a.color)}">${a.icon}</div><div class="mid"><div class="t1">${esc(a.name)}${a.archived?' · archived':''}</div><div class="t2">${esc((ACC_TYPES.find(x=>x[0]===a.type)||[,''])[1])}</div></div><div class="amt ${bal[a.id]<0?'up':''}">${M(bal[a.id]||0)}</div></div>`}).join('')}</div>
+      <div class="txl">${accounts(true).map(a=>{const flows=sums(live(D.txns).filter(t=>t.accId===a.id));return `<div class="tx" data-act="viewacc" data-id="${a.id}" style="${a.archived?'opacity:.5':''}"><div class="ic" style="--cc:${ccol(a.color)}">${a.icon}</div><div class="mid"><div class="t1">${esc(a.name)}${a.archived?' · archived':''}</div><div class="t2">${esc((ACC_TYPES.find(x=>x[0]===a.type)||[,''])[1])}${(()=>{const f=famA[a.id]?.total||0; return f>0.5?` · <span class="m">mine ${esc(money((bal[a.id]||0)-f))}, family ${esc(money(f))}</span>`:'';})()}</div></div><div class="amt ${bal[a.id]<0?'up':''}">${M(bal[a.id]||0)}</div></div>`}).join('')}</div>
       <div class="sline" style="margin-top:10px;padding:12px 10px"><b>Total</b><b>${M(totalBalance())}</b></div>
       <div class="row" style="margin-top:8px"><button class="btn sm" data-act="transfer">🔁 Move money between accounts</button><button class="btn sm" data-act="cats">🏷️ Edit categories</button></div></div>`;
   }
@@ -1328,7 +1350,7 @@ function personSummaryText(pid){
 }
 function openPerson(id, from){
   const p = id ? D.people.find(x=>x.id===id) : null;
-  SH = {kind:'person', id, name:p?.name||'', relation:p?.relation||'', icon:p?.icon||'🧔', color:p?.color??6, opening:p?String(p.opening||''):'', archived:!!p?.archived, back: from==='tx' ? SH : null};
+  SH = {kind:'person', id, name:p?.name||'', relation:p?.relation||'', icon:p?.icon||'🧔', color:p?.color??6, opening:p?String(p.opening||''):'', openAcc:p?.openAcc||'', archived:!!p?.archived, back: from==='tx' ? SH : null};
   drawPerson();
 }
 function drawPerson(){
@@ -1338,7 +1360,8 @@ function drawPerson(){
     <div class="fld"><label>Relation</label><div class="chips">${RELATIONS.map(r=>`<button class="chip ${F.relation===r?'on':''}" data-act="f" data-k="relation" data-v="${r}">${r}</button>`).join('')}</div>
       <input class="inp" style="margin-top:8px" value="${esc(F.relation)}" placeholder="or type one" data-sh="relation"></div>
     <div class="fld"><label>Money of theirs you're already holding <span class="dim">(optional)</span></label><input class="inp" inputmode="decimal" value="${esc(F.opening)}" placeholder="0" data-sh="opening">
-      <div class="small dim" style="margin-top:6px">If you've already spent more of your own money than they sent, enter it as a negative number (they owe you).</div></div>
+      <div class="small dim" style="margin-top:6px">If you've already spent more of your own money than they sent, enter it as a negative number (they owe you).</div>
+      ${evalAmt(F.opening)>0?`<div style="margin-top:10px"><div class="small muted" style="margin-bottom:6px;font-weight:700">Which account is it in?</div><div class="chips">${accounts().map(a=>`<button class="chip ${F.openAcc===a.id?'on':''}" data-act="f" data-k="openAcc" data-v="${a.id}">${a.icon} ${esc(a.name)}</button>`).join('')}<button class="chip ${!F.openAcc?'on':''}" data-act="f" data-k="openAcc" data-v="">Not sure</button></div></div>`:''}</div>
     <div class="fld"><label>Icon</label><div class="emo">${PEMO.map(e=>`<button class="${F.icon===e?'on':''}" data-act="f" data-k="icon" data-v="${e}">${e}</button>`).join('')}</div></div>
     <div class="fld"><label>Colour</label>${swatches(F.color)}</div>
     ${F.id?`<div class="setrow" style="margin-top:14px"><div class="f1"><b>Archive</b><span class="small dim">Hide from pickers. History stays.</span></div><button class="switch ${F.archived?'on':''}" data-act="f" data-k="archived" data-v="${F.archived?'':'1'}"></button></div>`:''}
@@ -1411,6 +1434,11 @@ function accDetail(id){
       ${line('Spent from family money', -fout, fout)}
       <div class="sline" style="border-top:1px solid var(--line2);border-bottom:0;margin-top:4px;padding-top:10px"><b>Current balance</b><b style="font-size:17px" class="${bal<0?'up':''}">${M(bal)}</b></div>
     </div>
+    ${(()=>{ const f = familyByAccount()[id]; if (!f || f.total<=0.5) return '';
+      const rowsP = Object.entries(f.by).filter(([,v])=>Math.abs(v)>0.5).map(([pid,v])=>{const pp=per(pid);return `<div class="sline"><span class="muted">${pp.icon} ${esc(pp.name)}'s money</span><b>${M(v)}</b></div>`;}).join('');
+      return `<div class="ch" style="margin:18px 0 6px"><h3>Whose money is this?</h3></div>
+      <div style="padding:14px 16px;border-radius:18px;background:var(--card2)">${splitHtml(bal, f).replace('class="asplit"','class="asplit" style="margin:0 0 10px;font-size:13px"')}
+        <div class="sline"><span class="muted">👤 Your money</span><b class="${bal-f.total<0?'up':''}">${M(bal-f.total)}</b></div>${rowsP}</div>`; })()}
     ${+a.opening<0?`<p class="note small" style="margin-top:10px">⚠️ The starting balance is negative. That usually happens when “Current balance” was set in Edit account while some entries already existed. Tap <b>Edit account</b> and type the real balance to fix it.</p>`:''}
     ${future?`<p class="note small" style="margin-top:10px">Includes ${future} ${future>1?'entries':'entry'} dated after today.</p>`:''}
     <div class="ch" style="margin:18px 0 4px"><h3>Every entry</h3><span class="small dim">${tx.length+lm.length}</span></div>
@@ -1822,7 +1850,7 @@ const ACT = {
     const op = F.opening==='' ? 0 : evalAmt(F.opening); if (isNaN(op)) return toast('Starting amount isn\'t a number');
     let p = F.id ? D.people.find(x=>x.id===F.id) : null;
     if (!p){ p = {id:uid()}; D.people.push(p); }
-    Object.assign(p,{name:F.name.trim(), relation:F.relation.trim(), icon:F.icon, color:F.color, opening:op, archived:!!F.archived}); touch(p);
+    Object.assign(p,{name:F.name.trim(), relation:F.relation.trim(), icon:F.icon, color:F.color, opening:op, openAcc:op>0 && F.openAcc ? F.openAcc : null, archived:!!F.archived}); touch(p);
     if (F.back){ const b = F.back; b.pid = p.id; SH = b; saveLocal(); dirty = true; render(); schedulePush(); drawTx(); toast(`${p.name} added`); return; }
     closeSheet(); if (!F.id){ UI.tab = 'people'; UI.person = p.id; } commit(F.id ? 'Saved' : `${p.name} added. Log the money they sent with “Money received”.`);
   },
@@ -1889,6 +1917,7 @@ document.addEventListener('change', e => {
   if (el.dataset.sh && SH){ SH[el.dataset.sh] = el.value;
     if (SH.kind==='tx' && el.dataset.sh==='note' && !SH.catManual && SH.type!=='transfer'){ const prev = sortTx(live(D.txns).filter(t=>t.type===SH.type && t.note && t.note.toLowerCase()===el.value.trim().toLowerCase()))[0]; if (prev){ SH.catId = prev.catId; SH.accId = prev.accId; drawTx(); toast(`Filled ${cat(prev.catId).name} from last time`); } }
     if (SH.kind==='tx' && el.dataset.sh==='date') drawTx();
+    if (SH.kind==='person' && el.dataset.sh==='opening') drawPerson();
     if (SH.kind==='rec' && el.dataset.sh==='catId'){} }
   if (el.dataset.chg){ const k = el.dataset.chg;
     if (k==='cfrom'||k==='cto'){ UI.custom = {...(UI.custom||{}), [k==='cfrom'?'from':'to']: el.value}; UI.heatM = null; } else UI[k] = el.value;
