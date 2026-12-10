@@ -559,6 +559,10 @@ const M = (n,o) => `<span class="m">${money(n,o)}</span>`;
 
 function txIn(from,to){ return live(D.txns).filter(t => t.date>=from && t.date<=to); }
 function sums(list){ let inc=0,exp=0; for (const t of list){ if (t.type==='income') inc+=t.amount; else if (t.type==='expense') exp+=t.amount; } return {inc,exp,net:inc-exp}; }
+// totals for "Money in / Money out": real income & spending plus money moved by lent & borrowed
+const loanMovesIn = (from,to) => loanMoves().filter(m => m.date>=from && m.date<=to);
+function sumsAll(list){ const s = sums(list); let li = 0, lo = 0; for (const t of list) if (t.type==='loanmove'){ if (t.out) lo += t.amount; else li += t.amount; } return {inc:s.inc+li, exp:s.exp+lo, net:s.inc+li-s.exp-lo, li, lo, rInc:s.inc, rExp:s.exp}; }
+function loanNote(A){ if (!A.li && !A.lo) return ''; const parts = []; if (A.lo) parts.push(`${money(A.lo)} out`); if (A.li) parts.push(`${money(A.li)} in`); return `Includes lent & borrowed: ${parts.join(', ')}`; }
 function balances(upTo){
   const b = {};
   for (const a of live(D.accounts)) b[a.id] = +a.opening||0;
@@ -809,7 +813,8 @@ function insights(p){
   let drop = null;
   for (const y of pc){ const cv = bc.find(x=>x.id===y.id)?.v||0; const ch = (cv-y.v)/y.v; if (y.v-cv > PS.exp*0.04 && (!drop || ch<drop.ch)) drop = {y,ch,cv}; }
   if (drop) out.push(['👏',`You cut <b>${esc(drop.y.c.name)}</b> by ${Math.round(-drop.ch*100)}% compared with the previous period.`]);
-  if (S.inc>0){ const r = S.net/S.inc; out.push([r>=.2?'💪':r>=0?'🙂':'⚠️', r>=0 ? `You kept <b>${Math.round(r*100)}%</b> of what came in${r>=.2?'. That\'s a healthy savings rate.':'. Aim for 20% or more.'}` : `You spent ${M(-S.net)} more than you earned in this period.`]); }
+  const AA = sumsAll([...cur, ...loanMovesIn(p.from,p.effTo)]);
+  if (AA.inc>0){ const r = AA.net/AA.inc; out.push([r>=.2?'💪':r>=0?'🙂':'⚠️', r>=0 ? `You kept <b>${Math.round(r*100)}%</b> of what came in${r>=.2?'. That\'s a healthy savings rate.':'. Aim for 20% or more.'}` : `${M(-AA.net)} more went out than came in during this period.`]); }
   const days = p.elapsed; const spendDays = new Set(cur.filter(t=>t.type==='expense').map(t=>t.date)).size;
   if (days>=5) out.push(['🧘',`<b>${days-spendDays}</b> no-spend ${days-spendDays===1?'day':'days'} out of ${days}.`]);
   if (p.key==='tm' && S.exp>0){ const proj = S.exp/p.elapsed*dim(monthKey(p.from)); out.push(['🔮',`At this pace you'll spend about ${M(proj)} this month${PS.exp?` (last month: ${M(PS.exp)})`:''}.`]); }
@@ -860,21 +865,21 @@ function hv(n,sign){ const full = money(n,{sign,compact:Math.abs(n)>=1e7}); retu
 function viewHome(){
   const t = todayStr(), mk = monthKey(t);
   const p = period('tm');
-  const cur = txIn(p.from,t), S = sums(cur);
+  const cur = txIn(p.from,t), S = sums(cur), A = sumsAll([...cur, ...loanMovesIn(p.from,t)]);
   const bal = balances(), total = totalBalance(), held = heldTotal(), own = total - held;
-  const sr = S.inc ? Math.round(S.net/S.inc*100) : null;
+  const sr = A.inc ? Math.round(A.net/A.inc*100) : null;
   const accs = accounts();
   const hero = `<div class="hero s12">
     <div class="lbl">${greeting()} · ${held?'Your money':'Total balance'} <button class="eye" data-act="privacy" title="Hide amounts"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
     <div class="bal m"><small>${esc(D.settings.symbol)}</small>${esc((own<0?'−':'')+nf().format(Math.abs(own)))}</div>
     <div class="hsub">${esc(monthLabel(mk))} so far${sr!=null?` · <span class="pill">${sr>=0?'Saved':'Overspent'} ${Math.abs(sr)}% of income</span>`:''}</div>
-    ${(()=>{ const lmm = loanMoves().filter(m=>m.date>=p.from && m.date<=t); if (!lmm.length) return ''; const net = sum(lmm, m=>m.out?-m.amount:m.amount); return `<div class="hsub" style="margin-top:4px;opacity:.75">Lent & borrowed moved ${M(net,{sign:true})} through your accounts this month (not in Money in / out)</div>`; })()}
     ${held?`<div class="hsub" style="margin-top:4px;opacity:.75">${held>0?`Your accounts hold ${M(total)}, and ${M(held)} of that is family money`:`Your accounts hold ${M(total)}. Family owes you ${M(-held)} you spent for them`}</div>`:''}
     <div class="hstats">
-      <div class="hstat"><div class="k">↓ Money in</div><div class="v m">${hv(S.inc)}</div></div>
-      <div class="hstat"><div class="k">↑ Money out</div><div class="v m">${hv(S.exp)}</div></div>
-      <div class="hstat"><div class="k">= Net</div><div class="v m">${hv(S.net,true)}</div></div>
-    </div></div>`;
+      <div class="hstat"><div class="k">↓ Money in</div><div class="v m">${hv(A.inc)}</div></div>
+      <div class="hstat"><div class="k">↑ Money out</div><div class="v m">${hv(A.exp)}</div></div>
+      <div class="hstat"><div class="k">= Net</div><div class="v m">${hv(A.net,true)}</div></div>
+    </div>
+    ${loanNote(A)?`<div class="small" style="opacity:.75;margin-top:10px;position:relative;z-index:1">${esc(loanNote(A))}</div>`:''}</div>`;
   const accHtml = `<div class="s12"><div class="accs">${accs.map((a,i)=>`<div class="acc" data-act="viewacc" data-id="${a.id}" style="--cc:${ccol(a.color)}"><div class="ai">${a.icon}</div><div class="an">${esc(a.name)}</div><div class="av ${bal[a.id]<0?'up':''}">${M(bal[a.id]||0)}</div></div>`).join('')}<div class="acc add" data-act="newacc">＋ Account</div></div></div>`;
 
   // pace chart
@@ -948,12 +953,12 @@ function viewActivity(){
   if (UI.fAcc) list = list.filter(t=>t.accId===UI.fAcc||t.toAccId===UI.fAcc);
   if (UI.q){ const q = UI.q.toLowerCase(); list = list.filter(t=> (t.label||'').toLowerCase().includes(q) || (t.note||'').toLowerCase().includes(q) || (t.pid && per(t.pid).name.toLowerCase().includes(q)) || cat(t.catId).name.toLowerCase().includes(q) || String(t.amount).includes(q)); }
   sortTx(list);
-  const S = sums(list);
+  const S = sumsAll(list);
   const groups = {};
   for (const t of list) (groups[t.date] ||= []).push(t);
   const allCats = [...cats('expense'),...cats('income')];
   const body = Object.keys(groups).length ? Object.entries(groups).map(([d,ts])=>{
-    const ds = sums(ts);
+    const ds = sumsAll(ts);
     return `<div class="daygrp"><div class="dayh"><span>${esc(prettyDate(d))}</span><span class="m">${ds.exp?'−'+esc(money(ds.exp)):''}${ds.inc&&ds.exp?' · ':''}${ds.inc?'+'+esc(money(ds.inc)):''}</span></div><div class="txl">${ts.map(t=>txRow(t)).join('')}</div></div>`;
   }).join('') : `<div class="empty"><div class="e">🔍</div>Nothing here${UI.q||UI.fCat||UI.fAcc||UI.fType!=='all'?' with these filters':' yet'}.</div>`;
   return `<div class="pagehead"><div><h1>Activity</h1><p>Everything that came in and went out.</p></div>
@@ -977,14 +982,15 @@ function viewReports(){
   const p = period(UI.per, UI.custom);
   const cur = txIn(p.from,p.effTo), prev = txIn(p.pFrom,p.pTo);
   const S = sums(cur), PS = sums(prev);
-  const sr = S.inc ? S.net/S.inc*100 : null, psr = PS.inc ? PS.net/PS.inc*100 : null;
+  const A = sumsAll([...cur, ...loanMovesIn(p.from,p.effTo)]), PA = sumsAll([...prev, ...loanMovesIn(p.pFrom,p.pTo)]);
+  const sr = A.inc ? A.net/A.inc*100 : null, psr = PA.inc ? PA.net/PA.inc*100 : null;
   const avgDay = S.exp/p.elapsed, pAvg = PS.exp/(dayDiff(p.pFrom,p.pTo)+1);
   const spendDays = new Set(cur.filter(t=>t.type==='expense').map(t=>t.date)).size;
   const delta = (a,b,goodUp) => { const d = pct(a,b); if (d==null||!isFinite(d)) return '<div class="d">No earlier data</div>'; const up = d>=0; return `<div class="d ${up?'up':'down'} ${goodUp&&up?'goodup':''} ${goodUp&&!up?'baddown':''}">${up?'▲':'▼'} ${Math.abs(Math.round(d))}% vs previous</div>`; };
   const kpis = `<div class="kpis s12">
-    <div class="kpi"><div class="k">Money in</div><div class="v inc">${M(S.inc)}</div>${delta(S.inc,PS.inc,true)}</div>
-    <div class="kpi"><div class="k">Money out</div><div class="v">${M(S.exp)}</div>${delta(S.exp,PS.exp,false)}</div>
-    <div class="kpi"><div class="k">Net saved</div><div class="v ${S.net<0?'up':''}">${M(S.net,{sign:true})}</div><div class="d">Previous: <span class="m">${esc(money(PS.net,{sign:true}))}</span></div></div>
+    <div class="kpi"><div class="k">Money in</div><div class="v inc">${M(A.inc)}</div>${A.li?`<div class="d">incl. ${esc(money(A.li))} lent & borrowed</div>`:delta(A.inc,PA.inc,true)}</div>
+    <div class="kpi"><div class="k">Money out</div><div class="v">${M(A.exp)}</div>${A.lo?`<div class="d">incl. ${esc(money(A.lo))} lent & borrowed</div>`:delta(A.exp,PA.exp,false)}</div>
+    <div class="kpi"><div class="k">Net saved</div><div class="v ${A.net<0?'up':''}">${M(A.net,{sign:true})}</div><div class="d">Previous: <span class="m">${esc(money(PA.net,{sign:true}))}</span></div></div>
     <div class="kpi"><div class="k">Savings rate</div><div class="v">${sr==null?'—':Math.round(sr)+'%'}</div><div class="d">${psr==null?'No earlier data':'Previous: '+Math.round(psr)+'%'}</div></div>
     <div class="kpi"><div class="k">Average per day</div><div class="v">${M(avgDay)}</div>${delta(avgDay,pAvg,false)}</div>
     <div class="kpi"><div class="k">No-spend days</div><div class="v">${p.elapsed-spendDays}</div><div class="d">out of ${p.elapsed} days</div></div></div>`;
@@ -1012,7 +1018,7 @@ function viewReports(){
   // trend
   const nT = UI.trendN, mkNow = monthKey(todayStr());
   const ms = Array.from({length:nT},(_,i)=>addMonths(mkNow,i-nT+1));
-  const mSums = ms.map(m=>sums(txIn(m+'-01',monthEnd(m))));
+  const mSums = ms.map(m=>sumsAll([...txIn(m+'-01',monthEnd(m)), ...loanMovesIn(m+'-01',monthEnd(m))]));
   const trend = `<div class="card s12"><div class="ch"><div><h3>Money in vs money out</h3><div class="sub">By month</div></div>
     <div class="chips noprint">${[6,12].map(n=>`<button class="chip ${UI.trendN===n?'on':''}" data-act="trendn" data-v="${n}">${n} months</button>`).join('')}</div></div>
     <div class="legend" style="margin-bottom:8px"><span><i style="background:var(--inc)"></i>Money in</span><span><i style="background:var(--exp)"></i>Money out</span></div>
