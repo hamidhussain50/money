@@ -568,7 +568,18 @@ function balances(upTo){
     else if (t.type==='expense'||t.type==='fout') b[t.accId] = (b[t.accId]||0)-t.amount;
     else { b[t.accId] = (b[t.accId]||0)-t.amount; b[t.toAccId] = (b[t.toAccId]||0)+t.amount; }
   }
+  for (const m of loanMoves()){ if (upTo && m.date>upTo) continue; b[m.accId] = (b[m.accId]||0) + (m.out ? -m.amount : m.amount); }
   return b;
+}
+// money that actually moved for lent/borrowed entries (only when an account was picked)
+function loanMoves(){
+  const out = [];
+  for (const l of live(D.loans)){
+    const lent = l.kind==='lent';
+    if (l.accId) out.push({id:'lm_'+l.id, type:'loanmove', date:l.date, amount:l.amount, accId:l.accId, out:lent, loanId:l.id, label: lent?`Lent to ${l.person}`:`Borrowed from ${l.person}`, note:l.note||'', createdAt:0});
+    (l.payments||[]).forEach((p,i) => { if (p.accId) out.push({id:'lp_'+l.id+'_'+(p.id||i), type:'loanmove', date:p.date, amount:p.amount, accId:p.accId, out:!lent, loanId:l.id, label: lent?`${l.person} paid you back`:`Paid back ${l.person}`, note:p.note||'', createdAt:0}); });
+  }
+  return out;
 }
 function totalBalance(upTo){ const b = balances(upTo); return sum(live(D.accounts), a => b[a.id]||0); }
 function byCat(list,kind='expense'){
@@ -745,6 +756,9 @@ function txRow(t, showDate, extra){
   if (t.type==='transfer'){
     icon='🔁'; color='var(--c6)'; name = t.note || 'Transfer';
     sub = `${acc(t.accId).name} → ${acc(t.toAccId).name}`; cls='trf'; amt = money(t.amount);
+  } else if (t.type==='loanmove'){
+    icon = t.out ? '↗️' : '↙️'; color = t.out ? 'var(--c1)' : 'var(--c2)'; name = t.label;
+    sub = (t.note ? t.note+' · ' : '') + acc(t.accId).name + ' · Lent & borrowed'; cls = t.out ? 'exp' : 'inc'; amt = (t.out?'−':'+')+money(t.amount);
   } else if (isFund(t)){
     const p = per(t.pid), c = t.type==='fout' && !t.ret ? cat(t.catId) : null;
     icon = c ? c.icon : (t.ret ? '↩️' : p.icon); color = c ? ccol(c.color) : ccol(p.color);
@@ -758,7 +772,7 @@ function txRow(t, showDate, extra){
   }
   if (t.recId) sub += ' · ↻';
   const small = extra ? extra : showDate ? esc(prettyDate(t.date)) : '';
-  return `<div class="tx" data-act="edit" data-id="${t.id}"><div class="ic" style="--cc:${color}">${icon}</div>
+  return `<div class="tx" data-act="${t.type==='loanmove'?'editloan':'edit'}" data-id="${t.type==='loanmove'?t.loanId:t.id}"><div class="ic" style="--cc:${color}">${icon}</div>
     <div class="mid"><div class="t1">${esc(name)}</div><div class="t2">${esc(sub)}</div></div>
     <div class="amt ${cls}"><span class="m">${esc(amt)}</span>${small?`<small>${small}</small>`:''}</div></div>`;
 }
@@ -901,7 +915,7 @@ function viewHome(){
       : (due.length?'':`<div class="empty"><div class="e">🗓️</div>Add rent, bills or salary as repeating entries and they'll show up here.</div>`)}</div>`;
 
   // recent
-  const recent = sortTx(live(D.txns).filter(x=>x.date<=t)).slice(0,7);
+  const recent = sortTx([...live(D.txns), ...loanMoves()].filter(x=>x.date<=t)).slice(0,7);
   const recentCard = `<div class="card s8"><div class="ch"><h3>Recent activity</h3><button class="link" data-act="tab" data-tab="activity">See all →</button></div>
     ${recent.length?`<div class="txl">${recent.map(x=>txRow(x,true)).join('')}</div>`:`<div class="empty"><div class="e">✨</div>Your transactions will appear here.<br><br><button class="btn primary sm" data-act="add">Add your first one</button></div>`}</div>`;
 
@@ -926,11 +940,12 @@ const openL = live(D.loans).filter(l=>!l.settled && loanRem(l)>0);
 
 function viewActivity(){
   const mk = UI.month;
-  let list = UI.month==='all' ? live(D.txns) : txIn(mk+'-01',monthEnd(mk));
-  if (UI.fType!=='all') list = list.filter(t=> UI.fType==='funds' ? isFund(t) : t.type===UI.fType);
+  let list = [...live(D.txns), ...loanMoves()];
+  if (UI.month!=='all') list = list.filter(t => t.date>=mk+'-01' && t.date<=monthEnd(mk));
+  if (UI.fType!=='all') list = list.filter(t=> UI.fType==='funds' ? isFund(t) : UI.fType==='loans' ? t.type==='loanmove' : t.type===UI.fType);
   if (UI.fCat) list = list.filter(t=>t.catId===UI.fCat);
   if (UI.fAcc) list = list.filter(t=>t.accId===UI.fAcc||t.toAccId===UI.fAcc);
-  if (UI.q){ const q = UI.q.toLowerCase(); list = list.filter(t=> (t.note||'').toLowerCase().includes(q) || (t.pid && per(t.pid).name.toLowerCase().includes(q)) || cat(t.catId).name.toLowerCase().includes(q) || String(t.amount).includes(q)); }
+  if (UI.q){ const q = UI.q.toLowerCase(); list = list.filter(t=> (t.label||'').toLowerCase().includes(q) || (t.note||'').toLowerCase().includes(q) || (t.pid && per(t.pid).name.toLowerCase().includes(q)) || cat(t.catId).name.toLowerCase().includes(q) || String(t.amount).includes(q)); }
   sortTx(list);
   const S = sums(list);
   const groups = {};
@@ -949,7 +964,7 @@ function viewActivity(){
         <select class="inp" style="width:auto;min-width:140px" data-chg="fAcc"><option value="">All accounts</option>${accounts(true).map(a=>`<option value="${a.id}" ${UI.fAcc===a.id?'selected':''}>${a.icon} ${esc(a.name)}</option>`).join('')}</select>
       </div>
       <div class="row" style="margin-top:12px;justify-content:space-between;flex-wrap:wrap">
-        <div class="chips">${[['all','All'],['expense','Spending'],['income','Income'],['transfer','Transfers'],...(live(D.people).length?[['funds','Family funds']]:[])].map(([k,l])=>`<button class="chip ${UI.fType===k?'on':''}" data-act="ftype" data-v="${k}">${l}</button>`).join('')}
+        <div class="chips">${[['all','All'],['expense','Spending'],['income','Income'],['transfer','Transfers'],...(live(D.people).length?[['funds','Family funds']]:[]),...(live(D.loans).length?[['loans','Lent & borrowed']]:[])].map(([k,l])=>`<button class="chip ${UI.fType===k?'on':''}" data-act="ftype" data-v="${k}">${l}</button>`).join('')}
           <button class="chip ${UI.month==='all'?'on':''}" data-act="mall">All time</button></div>
         <div class="row small" style="gap:16px;font-weight:700"><span class="inc">In ${M(S.inc)}</span><span>Out ${M(S.exp)}</span><span class="muted">Net ${M(S.net,{sign:true})}</span></div>
       </div>
@@ -1062,7 +1077,7 @@ function loansBody(){
     return `<div class="grid"><div class="kpi s6"><div class="k">People owe you</div><div class="v inc">${M(toGet)}</div></div><div class="kpi s6"><div class="k">You owe</div><div class="v up">${M(toPay)}</div></div>
       <div class="card s6"><div class="ch"><h3>🤝 You lent</h3><button class="btn sm primary" data-act="newloan" data-kind="lent">＋ Lent</button></div>${col('lent')||'<div class="empty">Nobody owes you anything.</div>'}</div>
       <div class="card s6"><div class="ch"><h3>🙏 You borrowed</h3><button class="btn sm primary" data-act="newloan" data-kind="borrowed">＋ Borrowed</button></div>${col('borrowed')||'<div class="empty">You don\'t owe anyone.</div>'}</div>
-      <p class="note s12">Tap any entry to see every repayment with its date and what was left after it. These are reminders only and don't change your account balances.</p></div>`;
+      <p class="note s12">Tap any entry to see every repayment with its date and what was left after it. When you pick an account, its balance goes up or down. It doesn't count as income or spending.</p></div>`;
 }
 function viewLoans(){
   return `<div class="pagehead"><div><h1>Lent & borrowed</h1><p>Who owes you, who you owe, and every repayment with its date.</p></div><div class="row"><button class="btn" data-act="newloan" data-kind="borrowed">🙏 ＋ Borrowed</button><button class="btn primary" data-act="newloan" data-kind="lent">🤝 ＋ Lent</button></div></div>${loansBody()}`;
@@ -1451,13 +1466,22 @@ function drawRec(){
 
 /* loans */
 const loanRem = l => l.amount - sum(l.payments||[], x=>x.amount);
+function accPicker(cur, bal){
+  return `<div class="chips">${accounts().map(a=>`<button class="chip ${cur===a.id?'on':''}" data-act="f" data-k="accId" data-v="${a.id}">${a.icon} ${esc(a.name)} <span class="m" style="opacity:.65;font-weight:500">${esc(money(bal[a.id]||0,{compact:Math.abs(bal[a.id]||0)>=1e5}))}</span></button>`).join('')}<button class="chip ${!cur?'on':''}" data-act="f" data-k="accId" data-v="">📝 Not from my accounts</button></div>`;
+}
+function defaultAcc(){ const last = localStorage.getItem(LS.lastAcc); return accounts().find(a=>a.id===last)?.id || accounts()[0]?.id || ''; }
 function loanForm(id, kind){
   const l = id ? D.loans.find(x=>x.id===id) : null;
-  SH = l ? {kind:'loan', ...l, lk:l.kind, amount:String(l.amount)} : {kind:'loan', lk:kind||'lent', person:'', amount:'', date:todayStr(), due:'', note:''};
-  const F = SH;
-  openSheet(`<div class="sheethead"><h2>${F.lk==='lent'?'Money you lent':'Money you borrowed'}</h2>${X}</div>
-    <div class="fld"><label>${F.lk==='lent'?'Who has it?':'Who did you borrow from?'}</label><input class="inp" value="${esc(F.person)}" placeholder="Name" data-sh="person"></div>
+  SH = l ? {kind:'loan', ...l, lk:l.kind, amount:String(l.amount), accId:l.accId||''} : {kind:'loan', lk:kind||'lent', person:'', amount:'', date:todayStr(), due:'', note:'', accId:defaultAcc()};
+  drawLoanForm();
+}
+function drawLoanForm(){
+  const F = SH, lent = F.lk==='lent', bal = balances();
+  openSheet(`<div class="sheethead"><h2>${lent?'Money you lent':'Money you borrowed'}</h2>${X}</div>
+    <div class="fld"><label>${lent?'Who has it?':'Who did you borrow from?'}</label><input class="inp" value="${esc(F.person)}" placeholder="Name" data-sh="person"></div>
     <div class="row"><div class="fld f1"><label>Amount</label><input class="inp" inputmode="decimal" value="${esc(F.amount)}" placeholder="0" data-sh="amount"></div><div class="fld f1"><label>Date</label><input class="inp" type="date" value="${esc(F.date)}" data-sh="date"></div></div>
+    <div class="fld"><label>${lent?'Money went out of':'Money came into'}</label>${accPicker(F.accId, bal)}
+      <div class="small dim" style="margin-top:6px">${F.accId?`${esc(acc(F.accId).name)} will go ${lent?'down':'up'} by this amount. It won't count as ${lent?'spending':'income'}.`:'Just a note. No account balance changes.'}</div></div>
     <div class="row"><div class="fld f1"><label>Due back (optional)</label><input class="inp" type="date" value="${esc(F.due||'')}" data-sh="due"></div><div class="fld f1"><label>Note</label><input class="inp" value="${esc(F.note||'')}" placeholder="What for" data-sh="note"></div></div>
     ${F.id?`<div class="setrow" style="margin-top:14px"><div class="f1"><b>Settled</b><span class="small dim">Turns on by itself once it's fully paid</span></div><button class="switch ${F.settled?'on':''}" data-act="f" data-k="settled" data-v="${F.settled?'':'1'}"></button></div>`:''}
     <div class="sheetfoot">${F.id?'<button class="btn danger" data-act="delloan" style="margin-right:auto">Delete</button><button class="btn" data-act="loanback">Back</button>':''}<button class="btn primary" data-act="saveloan">Save</button></div>`);
@@ -1479,22 +1503,28 @@ function loanDetail(id){
       <div class="small dim">${lent?'Received back':'Paid back'} ${M(paid)} of ${M(l.amount)}${l.due&&rem>0?` · due ${esc(prettyDate(l.due))}`:''}</div>${late?'<span class="tag bad" style="margin-top:6px">Overdue</span>':''}</div></div>
     <div class="ch" style="margin:18px 0 0"><h3>Repayment history</h3><span class="small dim">${rows.length} ${rows.length===1?'payment':'payments'}</span></div>
     <div class="tl">
-      <div class="ti"><div class="dot">${lent?'↗':'↙'}</div><div class="body"><b>${lent?`You lent ${esc(l.person)}`:`You borrowed from ${esc(l.person)}`}</b><div class="small dim">${esc(prettyDate(l.date))}</div></div><div class="r"><b>${M(l.amount)}</b><div class="small dim">Left ${M(l.amount)}</div></div><span style="width:28px"></span></div>
-      ${rows.map(p=>`<div class="ti"><div class="dot pay">✓</div><div class="body"><b>${esc(verb)}</b><div class="small dim">${esc(prettyDate(p.date))}${p.note?' · '+esc(p.note):''}</div></div><div class="r"><b class="inc">${M(p.amount)}</b><div class="small dim">Left ${M(Math.max(0,p.rem))}</div></div><button class="xbtn" data-act="delpay" data-i="${p.i}" title="Remove this payment">×</button></div>`).join('')}
+      <div class="ti"><div class="dot">${lent?'↗':'↙'}</div><div class="body"><b>${lent?`You lent ${esc(l.person)}`:`You borrowed from ${esc(l.person)}`}</b><div class="small dim">${esc(prettyDate(l.date))}${l.accId?' · '+esc(acc(l.accId).icon+' '+acc(l.accId).name):''}</div></div><div class="r"><b>${M(l.amount)}</b><div class="small dim">Left ${M(l.amount)}</div></div><span style="width:28px"></span></div>
+      ${rows.map(p=>`<div class="ti"><div class="dot pay">✓</div><div class="body"><b>${esc(verb)}</b><div class="small dim">${esc(prettyDate(p.date))}${p.accId?' · '+esc(acc(p.accId).icon+' '+acc(p.accId).name):''}${p.note?' · '+esc(p.note):''}</div></div><div class="r"><b class="inc">${M(p.amount)}</b><div class="small dim">Left ${M(Math.max(0,p.rem))}</div></div><button class="xbtn" data-act="delpay" data-i="${p.i}" title="Remove this payment">×</button></div>`).join('')}
     </div>
     ${!rows.length?'<div class="small dim" style="padding:2px 0 0 44px">No payments yet.</div>':''}
     <div class="sheetfoot"><button class="btn sm" data-act="loanedit" style="margin-right:auto">Edit details</button><button class="btn sm" data-act="loanshare">📤 Share</button>${rem>0?`<button class="btn primary" data-act="loanpay" data-id="${l.id}">＋ ${lent?'Payment received':'Record repayment'}</button>`:''}</div>`);
 }
 function openLoanPay(id){
-  const l = D.loans.find(x=>x.id===id), rem = Math.max(0, loanRem(l));
-  SH = {kind:'loanpay', id, amount:'', date:todayStr(), note:''};
-  openSheet(`<div class="sheethead"><h2>${l.kind==='lent'?`${esc(l.person)} paid you back`:`Pay back ${esc(l.person)}`}</h2>${X}</div>
-    <p class="note">${l.kind==='lent'?'Still owed to you':'You still owe'}: <b>${M(rem)}</b></p>
-    <div class="amtbox"><span>${esc(D.settings.symbol)}</span><input id="f-amt" inputmode="decimal" autocomplete="off" placeholder="0" data-sh="amount"></div>
+  SH = {kind:'loanpay', id, amount:'', date:todayStr(), note:'', accId:defaultAcc()};
+  drawLoanPay(true);
+}
+function drawLoanPay(focus){
+  const F = SH, l = D.loans.find(x=>x.id===F.id), rem = Math.max(0, loanRem(l)), lent = l.kind==='lent', bal = balances();
+  const v = evalAmt(F.amount), short = !lent && F.accId && v>0 && (bal[F.accId]||0) < v;
+  openSheet(`<div class="sheethead"><h2>${lent?`${esc(l.person)} paid you back`:`Pay back ${esc(l.person)}`}</h2>${X}</div>
+    <p class="note">${lent?'Still owed to you':'You still owe'}: <b>${M(rem)}</b></p>
+    <div class="amtbox"><span>${esc(D.settings.symbol)}</span><input id="f-amt" inputmode="decimal" autocomplete="off" placeholder="0" value="${esc(F.amount)}" data-sh="amount"></div>
     <div class="chips" style="margin-top:10px"><button class="chip" data-act="payfill" data-v="${rem}">All of it (${esc(money(rem))})</button>${rem>=2?`<button class="chip" data-act="payfill" data-v="${Math.round(rem/2)}">Half</button>`:''}</div>
-    <div class="row"><div class="fld f1"><label>Date</label><input class="inp" type="date" value="${SH.date}" data-sh="date"></div><div class="fld f1"><label>Note (optional)</label><input class="inp" placeholder="e.g. via JazzCash" data-sh="note"></div></div>
+    <div class="fld"><label>${lent?'Received into':'Paid from'}</label>${accPicker(F.accId, bal)}
+      <div class="small ${short?'up':'dim'}" id="lp-hint" style="margin-top:6px">${short?`⚠️ ${esc(acc(F.accId).name)} only has ${esc(money(bal[F.accId]||0))}.`:F.accId?`${esc(acc(F.accId).name)} will go ${lent?'up':'down'} by this amount.`:'Just a note. No account balance changes.'}</div></div>
+    <div class="row"><div class="fld f1"><label>Date</label><input class="inp" type="date" value="${esc(F.date)}" data-sh="date"></div><div class="fld f1"><label>Note (optional)</label><input class="inp" placeholder="e.g. via JazzCash" value="${esc(F.note)}" data-sh="note"></div></div>
     <div class="sheetfoot"><button class="btn" data-act="loanback">Cancel</button><button class="btn primary" data-act="loanpaysave">Save payment</button></div>`);
-  setTimeout(()=>$('#f-amt')?.focus(), 60);
+  if (focus) setTimeout(()=>$('#f-amt')?.focus(), 60);
 }
 function loanSummaryText(l){
   const lent = l.kind==='lent', rows = loanRows(l), rem = Math.max(0, loanRem(l));
@@ -1605,8 +1635,8 @@ function makeDemo(){
   D.recurring.push({id:'demo_r2',type:'expense',amount:45000,catId:'c_home',accId:'a_bank',note:'House rent',freq:'monthly',day:1,next:nextDate(monthKey(t)+'-01','monthly',1),mode:'remind',active:true,updatedAt:now,demo:1});
   D.recurring.push({id:'demo_r3',type:'expense',amount:3999,catId:'c_net',accId:'a_bank',note:'PTCL internet',freq:'monthly',day:10,next:(+t.slice(8)<10?monthKey(t):addMonths(monthKey(t),1))+'-10',mode:'remind',active:true,updatedAt:now,demo:1});
   D.recurring.push({id:'demo_r4',type:'expense',amount:9000,catId:'c_bill',accId:'a_jazz',note:'K-Electric bill',freq:'monthly',day:5,next:addDays(t,-1),mode:'remind',active:true,updatedAt:now,demo:1});
-  D.loans.push({id:'demo_l1',kind:'lent',person:'Bilal',amount:25000,date:addDays(t,-40),due:addDays(t,-3),note:'Bike repair',payments:[{id:'dp1',date:addDays(t,-25),amount:6000,note:'Cash'},{id:'dp2',date:addDays(t,-10),amount:4000,note:'JazzCash'}],settled:false,updatedAt:now,demo:1});
-  D.loans.push({id:'demo_l2',kind:'borrowed',person:'Usman bhai',amount:15000,date:addDays(t,-15),due:addDays(t,20),note:'',payments:[{id:'dp3',date:addDays(t,-6),amount:5000,note:'Bank transfer'}],settled:false,updatedAt:now,demo:1});
+  D.loans.push({id:'demo_l1',kind:'lent',person:'Bilal',amount:25000,date:addDays(t,-40),due:addDays(t,-3),note:'Bike repair',accId:'a_cash',payments:[{id:'dp1',date:addDays(t,-25),amount:6000,note:'',accId:'a_cash'},{id:'dp2',date:addDays(t,-10),amount:4000,note:'',accId:'a_jazz'}],settled:false,updatedAt:now,demo:1});
+  D.loans.push({id:'demo_l2',kind:'borrowed',person:'Usman bhai',amount:15000,date:addDays(t,-15),due:addDays(t,20),note:'',accId:'a_bank',payments:[{id:'dp3',date:addDays(t,-6),amount:5000,note:'Bank transfer',accId:'a_bank'}],settled:false,updatedAt:now,demo:1});
   D.people.push({id:'demo_p1',name:'Kashif',relation:'Cousin',icon:'🧔',color:2,opening:6000,updatedAt:now,demo:1});
   D.people.push({id:'demo_p2',name:'Asad bhai',relation:'Brother',icon:'👨',color:4,opening:0,updatedAt:now,demo:1});
   D.settings.demo = true; D.settings.setup = true; touch(D.settings);
@@ -1643,7 +1673,8 @@ const ACT = {
     else if (SH.kind==='cat') drawCat();
     else if (SH.kind==='goal') drawGoal();
     else if (SH.kind==='rec') drawRec();
-    else if (SH.kind==='loan') el.classList.toggle('on', !!v);
+    else if (SH.kind==='loan') drawLoanForm();
+    else if (SH.kind==='loanpay') drawLoanPay();
     else if (SH.kind==='person') drawPerson();
     else if (SH.kind==='chpass') drawChpass();
   },
@@ -1652,7 +1683,7 @@ const ACT = {
   duptx: () => { const keep = {...SH}; delete keep.id; keep.date = todayStr(); keep.repeat = false; openTx(null, keep); toast('Copied. Adjust and save.'); },
   // accounts
   newacc: () => openAcc(), editacc: el => openAcc(el.dataset.id), saveacc: saveAcc,
-  delacc: () => { const used = live(D.txns).some(t=>t.accId===SH.id||t.toAccId===SH.id); if (used) return toast('This account has entries. Archive it instead.'); const a = D.accounts.find(x=>x.id===SH.id); a.deleted = true; touch(a); closeSheet(); commit('Account deleted'); },
+  delacc: () => { const used = live(D.txns).some(t=>t.accId===SH.id||t.toAccId===SH.id) || loanMoves().some(m=>m.accId===SH.id); if (used) return toast('This account has entries. Archive it instead.'); const a = D.accounts.find(x=>x.id===SH.id); a.deleted = true; touch(a); closeSheet(); commit('Account deleted'); },
   // categories
   cats: () => openCats(SH?.kind==='tx' && SH.type!=='transfer' ? SH.type : 'expense'),
   catsback: () => { const b = SH.back; SH = b; drawTx(); },
@@ -1694,16 +1725,19 @@ const ACT = {
   saveloan: () => { const F = SH, amt = evalAmt(F.amount); if (!F.person.trim()) return toast('Add a name'); if (!(amt>0)) return toast('Enter an amount');
     let l = F.id ? D.loans.find(x=>x.id===F.id) : null; const isNew = !l;
     if (!l){ l = {id:uid(), kind:F.lk, payments:[], settled:false}; D.loans.push(l); }
-    Object.assign(l,{person:F.person.trim(), amount:amt, date:F.date, due:F.due, note:F.note, settled:!!F.settled}); touch(l);
+    Object.assign(l,{person:F.person.trim(), amount:amt, date:F.date, due:F.due, note:F.note, settled:!!F.settled, accId:F.accId||null}); touch(l);
+    if (F.accId) localStorage.setItem(LS.lastAcc, F.accId);
     if (isNew){ closeSheet(); commit('Saved'); } else { commit('Saved'); loanDetail(l.id); } },
   delloan: () => { const l = D.loans.find(x=>x.id===SH.id); l.deleted = true; touch(l); closeSheet(); commit(); toast('Removed', ()=>{ l.deleted = false; touch(l); commit(); }); },
   loanpay: el => openLoanPay(el.dataset.id || SH.id),
-  payfill: el => { $('#f-amt').value = el.dataset.v; SH.amount = el.dataset.v; },
+  payfill: el => { SH.amount = el.dataset.v; drawLoanPay(); },
   loanpaysave: () => { const l = D.loans.find(x=>x.id===SH.id), v = evalAmt(SH.amount), rem = loanRem(l);
     if (!(v>0)) return toast('Enter an amount'); if (v > rem+0.001) return toast(`That's more than the ${money(rem)} left`);
-    (l.payments ||= []).push({id:uid(), date:SH.date||todayStr(), amount:v, note:(SH.note||'').trim()});
+    (l.payments ||= []).push({id:uid(), date:SH.date||todayStr(), amount:v, note:(SH.note||'').trim(), accId:SH.accId||null});
+    if (SH.accId) localStorage.setItem(LS.lastAcc, SH.accId);
     const done = loanRem(l) <= 0; if (done) l.settled = true; touch(l);
-    commit(done ? 'Fully paid back ✓' : `Payment saved · ${money(loanRem(l))} left`); loanDetail(l.id); confetti(done); },
+    const where = SH.accId ? ` · ${money(v)} ${l.kind==='lent'?'added to':'taken from'} ${acc(SH.accId).name}` : '';
+    commit((done ? 'Fully paid back ✓' : `Payment saved · ${money(loanRem(l))} left`) + where); loanDetail(l.id); confetti(done); },
   delpay: el => { const l = D.loans.find(x=>x.id===SH.id), i = +el.dataset.i; const [p] = l.payments.splice(i,1); if (loanRem(l)>0) l.settled = false; touch(l); commit(); loanDetail(l.id);
     toast(`Removed payment of ${money(p.amount)}`, ()=>{ l.payments.splice(i,0,p); if (loanRem(l)<=0) l.settled = true; touch(l); commit(); if (SH?.kind==='loandetail') loanDetail(l.id); }); },
   loanshare: () => { const l = D.loans.find(x=>x.id===SH.id); shareText(loanSummaryText(l), `${l.person}-loan.txt`); },
@@ -1800,6 +1834,7 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => {
   const el = e.target;
   if (el.dataset.sh && SH){ SH[el.dataset.sh] = el.value;
+    if (SH.kind==='loanpay' && el.dataset.sh==='amount'){ const l = D.loans.find(x=>x.id===SH.id), b = balances(), v = evalAmt(el.value), h = $('#lp-hint'); if (h && l.kind==='borrowed' && SH.accId){ const short = v>0 && (b[SH.accId]||0) < v; h.className = 'small '+(short?'up':'dim'); h.textContent = short ? `⚠️ ${acc(SH.accId).name} only has ${money(b[SH.accId]||0)}.` : `${acc(SH.accId).name} will go down by this amount.`; } }
     if (SH.kind==='tx' && el.dataset.sh==='amount'){ const v = evalAmt(el.value); $('#f-calc').textContent = /[+\-*/]/.test(el.value.replace(/^-/,'')) && isFinite(v) ? '= '+nf().format(v) : ''; }
   }
   if (el.dataset.inp==='q'){ UI.q = el.value; render(); }
