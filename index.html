@@ -511,7 +511,7 @@ function normalize(d){
 
 /* ---------------- security: PBKDF2 + AES-256-GCM ---------------- */
 const SEC = { key:null, salt:null, iter:310000, pass:null, locked:true, session:0, lastActive:Date.now(), hiddenAt:0, legacy:null, newType:'pin', remoteBlocked:null, forcePush:false, redirect:null, oldKeys:[] };
-const SECLS = { ptype:'mn.ptype', fails:'mn.fails', until:'mn.lockUntil', autolock:'mn.autolock', restore:'mn.restore' };
+const SECLS = { ptype:'mn.ptype', fails:'mn.fails', until:'mn.lockUntil', autolock:'mn.autolock', restore:'mn.restore', mode:'mn.lockMode', open:'mn.keepOpen' };
 function b64e(u8){ let s = ''; for (let i=0;i<u8.length;i+=0x8000) s += String.fromCharCode.apply(null, u8.subarray(i,i+0x8000)); return btoa(s); }
 function b64d(s){ const b = atob(s), u = new Uint8Array(b.length); for (let i=0;i<b.length;i++) u[i] = b.charCodeAt(i); return u; }
 const isEnv = o => !!(o && o.enc==='AES-GCM' && o.ct && o.iv && o.salt);
@@ -528,11 +528,42 @@ const seal = obj => sealStr(SEC.key, SEC.salt, SEC.iter, JSON.stringify(obj));
 async function openEnv(env, key){ const pt = await crypto.subtle.decrypt({name:'AES-GCM', iv:b64d(env.iv)}, key, b64d(env.ct)); return JSON.parse(new TextDecoder().decode(pt)); }
 async function openWithPass(env, pass){ const salt = b64d(env.salt), iter = env.iter||310000; const key = await deriveKey(pass, salt, iter); const data = await openEnv(env, key); return {data, key, salt, iter}; }
 async function newKeyFor(pass){ const salt = crypto.getRandomValues(new Uint8Array(16)); return {key: await deriveKey(pass, salt, SEC.iter), salt, iter:SEC.iter}; }
-function setKey(r, pass){ SEC.key = r.key; SEC.salt = r.salt; SEC.iter = r.iter; SEC.pass = pass; }
+function setKey(r, pass){ SEC.key = r.key; SEC.salt = r.salt; SEC.iter = r.iter; SEC.pass = pass; if (isManual()) rememberKey(); }
+/* Manual lock: the app stays open between visits. The browser holds a key that can't be read out or exported
+   (never the PIN); locking deletes it. The flag in localStorage goes first, so a lock counts at once. */
+const isManual = () => localStorage.getItem(SECLS.mode)==='manual';
+let kvChain = Promise.resolve();
+function keyStore(val){ // undefined = read, null = delete, object = save
+  const run = () => new Promise((ok, no) => {
+    const o = indexedDB.open('steadfast-money',1);
+    o.onupgradeneeded = () => o.result.createObjectStore('kv');
+    o.onerror = () => no(o.error);
+    o.onsuccess = () => { const db = o.result, tx = db.transaction('kv', val===undefined?'readonly':'readwrite'), st = tx.objectStore('kv');
+      const r = val===undefined ? st.get('key') : val===null ? st.delete('key') : st.put(val,'key');
+      tx.oncomplete = () => { db.close(); ok(r.result); }; tx.onerror = tx.onabort = () => { db.close(); no(tx.error); }; };
+  });
+  const p = kvChain.then(run); kvChain = p.catch(()=>{}); return p;
+}
+function rememberKey(){
+  if (!SEC.key) return Promise.resolve();
+  localStorage.setItem(SECLS.open,'1');
+  return keyStore({key:SEC.key, salt:SEC.salt, iter:SEC.iter, old:SEC.oldKeys}).catch(() => { localStorage.removeItem(SECLS.open); toast('This browser can\'t stay unlocked. It will ask for your passcode next time.'); });
+}
+function forgetKey(){ localStorage.removeItem(SECLS.open); return keyStore(null).catch(()=>{}); }
+async function passOk(p){ if (SEC.pass) return p===SEC.pass; if (!p) return false; await saveNow(); try { await openWithPass(JSON.parse(localStorage.getItem(LS.data)), p); return true; } catch { return false; } }
+async function reopen(env){
+  try {
+    const k = await keyStore(); if (!k || !k.key) throw 0;
+    SEC.key = k.key; SEC.salt = k.salt; SEC.iter = k.iter; SEC.oldKeys = k.old||[];
+    const data = await openAny(env); if (!data || localStorage.getItem(SECLS.open)!=='1') throw 0;
+    D = normalize(data); unlocked();
+  } catch(e){ if (e) console.warn('reopen', e); SEC.key = null; SEC.oldKeys = []; D = null; forgetKey(); showLock('unlock'); }
+}
 async function openAny(env){ // try current key, then current passcode with the file's own salt
   if (SEC.key && env.salt===b64e(SEC.salt)) { try { return await openEnv(env, SEC.key); } catch {} }
   for (const o of SEC.oldKeys) if (env.salt===o.salt) { try { return await openEnv(env, o.key); } catch {} }
-  if (SEC.pass) { try { return (await openWithPass(env, SEC.pass)).data; } catch {} }
+  SEC.viaPass = null;
+  if (SEC.pass) { try { const r = await openWithPass(env, SEC.pass); SEC.viaPass = r; return r.data; } catch {} }
   return null;
 }
 let saveChain = Promise.resolve();
@@ -1845,7 +1876,10 @@ function openSettings(section){
     </div>
     <div class="setsec"><h4>Security</h4>
       <div class="note" style="padding:12px;border-radius:12px;background:var(--card2);margin-bottom:8px">🔒 Your data is encrypted with AES-256 using your ${localStorage.getItem(SECLS.ptype)==='pass'?'password':'PIN'}, both on this device and in Google Drive. Without it nobody can read it, not even Google. <b>If you forget it, the data can't be recovered</b>, so keep it somewhere safe.</div>
-      <div class="fld" style="margin-top:6px"><label>Lock automatically</label><div class="chips">${[[0,'As soon as I leave'],[1,'After 1 min'],[5,'After 5 min'],[15,'After 15 min']].map(([v,l])=>`<button class="chip ${autoLockMin()===v?'on':''}" data-act="autolock" data-v="${v}">${l}</button>`).join('')}</div></div>
+      <div class="fld" style="margin-top:6px"><label>How should it lock?</label>
+        <div class="seg"><button class="${isManual()?'':'on'}" data-act="lockmode" data-v="auto">Auto lock</button><button class="${isManual()?'on':''}" data-act="lockmode" data-v="manual">Manual lock</button></div>
+        <div class="small dim" style="margin:8px 0 0;line-height:1.5">${isManual()?'Stays unlocked, even after you close the app or restart the device, until you tap the lock button. Anyone who can use this device can open it while it\'s unlocked.':'Locks by itself when you\'re away, and every time the app is closed.'} This setting is for this device only.</div></div>
+      ${isManual()?'':`<div class="fld" style="margin-top:12px"><label>Lock after</label><div class="chips">${[[0,'As soon as I leave'],[1,'After 1 min'],[5,'After 5 min'],[15,'After 15 min']].map(([v,l])=>`<button class="chip ${autoLockMin()===v?'on':''}" data-act="autolock" data-v="${v}">${l}</button>`).join('')}</div></div>`}
       <div class="row" style="margin-top:12px;flex-wrap:wrap"><button class="btn sm" data-act="chpass">Change ${localStorage.getItem(SECLS.ptype)==='pass'?'password':'PIN'}</button><button class="btn sm" data-act="locknow">🔒 Lock now</button></div>
     </div>
     <div class="setsec" id="sec-sync"><h4>Google Drive sync</h4>
@@ -2061,9 +2095,12 @@ const ACT = {
   loanshare: () => { const l = D.loans.find(x=>x.id===SH.id); shareText(loanSummaryText(l), `${l.person}-loan.txt`); },
   // security
   locknow: () => lock(),
+  lockmode: async el => { const m = el.dataset.v; if ((m==='manual')===isManual()) return; localStorage.setItem(SECLS.mode, m); SEC.lastActive = Date.now();
+    if (m==='manual') await rememberKey(); else await forgetKey(); if (SH?.kind==='set') openSettings();
+    if (m==='auto' || localStorage.getItem(SECLS.open)) toast(m==='manual'?'Manual lock is on. Tap the lock button when you want to lock it.':'Auto lock is on'); },
   autolock: el => { localStorage.setItem(SECLS.autolock, el.dataset.v); openSettings(); toast('Auto-lock updated'); },
   chpass: () => { SH = {kind:'chpass', t: localStorage.getItem(SECLS.ptype)||'pin', cur:'', p1:'', p2:''}; drawChpass(); },
-  'chpass-save': async () => { const F = SH; if (F.cur!==SEC.pass) return secErr('#cp-err','Current passcode is wrong');
+  'chpass-save': async () => { const F = SH; if (!await passOk(F.cur)) return secErr('#cp-err','Current passcode is wrong');
     const bad = passProblem(F.t, F.p1); if (bad) return secErr('#cp-err', bad); if (F.p1!==F.p2) return secErr('#cp-err','The two new entries don\'t match');
     SEC.oldKeys.push({key:SEC.key, salt:b64e(SEC.salt)}); const k = await newKeyFor(F.p1); setKey(k, F.p1); localStorage.setItem(SECLS.ptype, F.t); await saveNow(); closeSheet();
     toast('Changed. Use the new one on your other devices too.'); if (getToken()) syncNow(); },
@@ -2296,6 +2333,7 @@ async function syncNow(manual){
         const data = await openAny(remote);
         if (sess!==SEC.session) return;
         if (!data){ SEC.remoteBlocked = remote; setSync('err'); askRemotePass(remote,'drive'); return; }   // never overwrite what we can't read
+        if (SEC.viaPass){ SEC.oldKeys.push({key:SEC.key, salt:b64e(SEC.salt)}); setKey(SEC.viaPass, SEC.pass); SEC.viaPass = null; saveLocal(); }
         remote = data;
       }
       if (remote && remote.v){ const before = JSON.stringify(D); D = normalize(merge(D,remote)); changed = JSON.stringify(D)!==before; if (changed){ saveLocal(); processRecurring(); } }
@@ -2340,7 +2378,7 @@ function showLock(mode){
   const L = $('#lock'), ptype = localStorage.getItem(SECLS.ptype)||'pin', pin = ptype==='pin';
   const inp = (id, ph, numeric, ac) => `<input id="${id}" class="inp lockinp" type="password" ${numeric?'inputmode="numeric" pattern="[0-9]*"':''} autocomplete="${ac}" placeholder="${ph}">`;
   let h = '';
-  if (mode==='unlock') h = `${LOGO}<h2>Steadfast Money is locked</h2><p class="note">Enter your ${pin?'PIN':'password'} to open it.</p>
+  if (mode==='unlock') h = `${LOGO}<h2>Steadfast Money is locked</h2><p class="note">Enter your ${pin?'PIN':'password'} to open it.${isManual()?' It then stays open until you lock it.':''}</p>
       ${inp('lk-p', pin?'••••••':'Password', pin, 'current-password')}
       <button class="btn primary" style="width:100%;margin-top:12px;padding:14px" data-act="lk-unlock" id="lk-go">Unlock</button>
       <div class="lockerr" id="lk-err"></div><button class="link" data-act="lk-forgot" style="margin-top:6px">Forgot it?</button>`;
@@ -2431,7 +2469,7 @@ function unlocked(){
 }
 function lock(){
   if (SEC.locked) return;
-  saveLocal();
+  saveLocal(); forgetKey();
   SEC.locked = true; SEC.session++;
   D = null; SEC.key = null; SEC.pass = null; SEC.oldKeys = []; SH = null;
   $('#modal').classList.remove('open'); $('#sheet').innerHTML = ''; $('#view').innerHTML = ''; hideTip();
@@ -2440,8 +2478,8 @@ function lock(){
 }
 function askRemotePass(env, mode){
   SH = {kind:'rpass', env, mode};
-  openSheet(`<div class="sheethead"><h2>${mode==='import'?'Unlock this backup':'Different passcode on Google Drive'}</h2>${X}</div>
-    <p class="note" style="line-height:1.6">${mode==='import'?'This backup was locked with a different passcode. Enter it to restore.':'The copy in your Google Drive was locked with another passcode, probably on your other device. Enter that passcode to combine both copies. This device will then use it too, so both stay in sync.'}</p>
+  openSheet(`<div class="sheethead"><h2>${mode==='import'?'Unlock this backup':SEC.pass?'Different passcode on Google Drive':'Enter your passcode to sync'}</h2>${X}</div>
+    <p class="note" style="line-height:1.6">${mode==='import'?'This backup was locked with a different passcode. Enter it to restore.':SEC.pass ? 'The copy in your Google Drive was locked with another passcode, probably on your other device. Enter that passcode to combine both copies. This device will then use it too, so both stay in sync.' : 'Your other device saved to Google Drive with its own key. Enter the passcode you use there, once, to combine both copies.'}</p>
     <input id="rp" class="inp lockinp" type="password" placeholder="Passcode">
     <div class="lockerr" id="rp-err"></div>
     <div class="sheetfoot">${mode==='drive'?'<button class="btn sm danger" data-act="rp-overwrite" style="margin-right:auto">Replace Drive copy instead</button>':''}<button class="btn primary" data-act="rp-ok">Unlock</button></div>`);
@@ -2466,7 +2504,7 @@ function drawChpass(){
   if (r && r!=='ok' && r!=='state' && !['interaction_required','login_required','consent_required'].includes(r)) setTimeout(()=>toast('Google sign-in: '+r), 400);
   let stored = null; try { stored = JSON.parse(localStorage.getItem(LS.data)); } catch {}
   if (!r && stored && localStorage.getItem(LS.conn)==='1' && !getToken() && localStorage.getItem(LS.autoOn)!=='0' && clientId() && Date.now()-(+localStorage.getItem(LS.auto)||0) > 10*60*1000){ startAuth(true); return; }
-  if (isEnv(stored)) showLock('unlock');
+  if (isEnv(stored)){ if (isManual() && localStorage.getItem(SECLS.open)==='1') reopen(stored); else showLock('unlock'); }
   else if (stored && stored.v){ SEC.legacy = normalize(stored); showLock('create'); }
   else if (localStorage.getItem(SECLS.restore)==='1' && getToken()) showLock('restore');
   else showLock('create');
@@ -2475,20 +2513,21 @@ function drawChpass(){
   // auto-lock
   const active = () => { SEC.lastActive = Date.now(); };
   ['pointerdown','keydown','touchstart','wheel'].forEach(ev => addEventListener(ev, active, {passive:true}));
-  setInterval(() => { if (!SEC.locked && Date.now()-SEC.lastActive > Math.max(1,autoLockMin())*60e3) lock(); }, 10e3);
+  setInterval(() => { if (!SEC.locked && !isManual() && Date.now()-SEC.lastActive > Math.max(1,autoLockMin())*60e3) lock(); }, 10e3);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState==='hidden'){
       SEC.hiddenAt = Date.now();
-      if (!SEC.locked){ saveLocal(); if (autoLockMin()===0) lock(); else document.body.classList.add('cover'); }
+      if (!SEC.locked){ saveLocal(); if (!isManual() && autoLockMin()===0) lock(); else document.body.classList.add('cover'); }
     } else {
       document.body.classList.remove('cover');
       if (SEC.locked) return;
-      if (Date.now()-SEC.hiddenAt > autoLockMin()*60e3) return lock();
+      if (!isManual() && Date.now()-SEC.hiddenAt > autoLockMin()*60e3) return lock();
       SEC.lastActive = Date.now();
       if (processRecurringChanged()) render();
       if (getToken()) syncNow();
     }
   });
+  addEventListener('storage', e => { if (e.key===SECLS.open && !e.newValue && isManual() && !SEC.locked) lock(); });   // locked in another tab
   addEventListener('pagehide', () => { if (!SEC.locked) saveLocal(); });
   setInterval(()=>{ if (D && dirty && getToken()) syncNow(); }, 60000);
   let wasNarrow = narrow(); addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(()=>{ if (narrow()!==wasNarrow){ wasNarrow = narrow(); render(); } else if (UI.tab!=='activity') render(); }, 250); });
